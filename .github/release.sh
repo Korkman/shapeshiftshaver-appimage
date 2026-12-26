@@ -1,10 +1,10 @@
 #! /bin/bash
 # Used by release.yml.
-#   release.sh check              decides whether a new release is needed. Writes the outputs "build"
-#                                 and "sources" to $GITHUB_OUTPUT, or prints them.
+#   release.sh check              decides what to build. Writes the outputs "build", "tag", "title" and "sources"
+#                                 to $GITHUB_OUTPUT, or prints them.
 #   release.sh notes NEW [ OLD ]  prints the release notes for the sources.txt NEW, compared to the previous one
 # sources.txt is attached to the release and records what it was built from. compile can repeat the build with it.
-# Reads FORCE=true (release even if nothing changed) and GITHUB_TOKEN (optional) from the environment.
+# Reads FORCE=true (build even if nothing changed) and GITHUB_TOKEN (optional) from the environment.
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -13,40 +13,51 @@ UPSTREAM="alollini/ShapeShiftShaver"
 
 fail() { echo "::error::$*" >&2; exit 1; }
 value() { sed -n "s/^$1=//p" "$2"; }
+# Prints an answer of the GitHub API
+api() { curl -fsSL --retry 5 ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} "https://api.github.com/$1"; }
+# Prints the sources.txt of one of our releases, or nothing
+published() { curl -fsSL --retry 5 "https://github.com/$REPO/releases/download/$1/sources.txt" || true; }
 
 check() {
-	local refs tag commit key tmp
-	refs=$(git ls-remote --tags "https://github.com/$UPSTREAM")
-	# the author's releases are the tags r81, r82, ... For annotated tags, the line with ^{} has the commit
-	tag=$(sed -n 's#.*refs/tags/\(r[0-9]*\)$#\1#p' <<< "$refs" | sort -V | tail -n1)
-	[ -n "$tag" ] || fail "$UPSTREAM has no release"
-	commit=$(awk -v ref="refs/tags/$tag" '$2 == ref { c = $1 } $2 == ref "^{}" { c = $1; exit } END { print c }' <<< "$refs")
-	# everything in this repository which affects the build
-	key=$(git ls-files -s compile docker | sha256sum | cut -c1-16)
+	local release tag title updated commit build tmp
+	# the author's releases have the tags r81, r82, ...
+	release=$(api "repos/$UPSTREAM/releases?per_page=50" | jq -c '[.[]
+		| select((.draft | not) and (.tag_name | test("^r[0-9]+$")))]
+		| max_by(.tag_name[1:] | tonumber) // empty | {tag: .tag_name, updated: .updated_at}')
+	[ -n "$release" ] || fail "$UPSTREAM has no release"
+	tag=$(jq -r .tag <<< "$release")
+	updated=$(jq -r .updated <<< "$release")
+	title="ShapeShiftShaver $tag"
+	# for annotated tags, the line with ^{} has the commit
+	commit=$(git ls-remote "https://github.com/$UPSTREAM" "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n1 | cut -f1)
+	[ -n "$commit" ] || fail "$UPSTREAM has no tag $tag"
 
 	tmp=$(mktemp -d)
+	published "$tag" > "$tmp/old"
+	build=false
+	if [ "${FORCE:-}" = true ] || [ "$(value SOURCE_COMMIT "$tmp/old")" != "$commit" ] ||
+		[ "$(value UPSTREAM_RELEASE_UPDATED "$tmp/old")" != "$updated" ]; then
+		build=true
+	fi
+	echo "build needed: $build ($tag)" >&2
 	cat > "$tmp/new" <<-SOURCES
 		SOURCE_REPO=https://github.com/$UPSTREAM
 		SOURCE_TAG=$tag
 		SOURCE_COMMIT=$commit
+		UPSTREAM_RELEASE_UPDATED=$updated
 		BUILDER_REPO=https://github.com/$REPO
 		BUILDER_COMMIT=$(git rev-parse HEAD)
-		BUILD_KEY=$key
 		SDL_VERSION=$(sed -n 's/.*--branch release-\([0-9.]*\) .*SDL.*/\1/p' docker/Dockerfile)
-		UPDATE_INFO=gh-releases-zsync|${REPO%/*}|${REPO#*/}|continuous
+		UPDATE_INFO=gh-releases-zsync|${REPO%/*}|${REPO#*/}|latest
 	SOURCES
-	curl -fsSL -o "$tmp/old" "https://github.com/$REPO/releases/download/continuous/sources.txt" || : > "$tmp/old"
-	build=true
-	if [ "$(value SOURCE_COMMIT "$tmp/old")" = "$commit" ] && [ "$(value BUILD_KEY "$tmp/old")" = "$key" ] && [ "${FORCE:-}" != true ]; then
-		build=false
-	fi
-	echo "release needed: $build" >&2
 	# the build uses the versions which are the latest ones now
 	if [ "$build" = true ]; then
 		docker/resolve-inputs.sh >> "$tmp/new"
 	fi
 	{
 		echo "build=$build"
+		echo "tag=$tag"
+		echo "title=$title"
 		echo "sources<<END_OF_SOURCES"
 		cat "$tmp/new"
 		echo "END_OF_SOURCES"
