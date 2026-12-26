@@ -1,17 +1,19 @@
 name: Release
 
-# Builds the AppImages for all platforms and publishes them as a release with the same tag as the author's.
-# Only builds if ShapeShiftShaver has a new release or if its newest one was edited.
+# Builds the AppImages for all platforms and publishes them. Each run decides what to build:
+# - If ShapeShiftShaver has a new release, or its newest one was edited: a release with the same tag.
+# - Otherwise, if its branch main or this repository's build files changed: the prerelease "continuous".
 
 on:
   schedule:
     - cron:  '37 6 * * *'
   workflow_dispatch:
     inputs:
-      force:
-        description: "Build and release even if nothing changed"
-        type: boolean
-        default: false
+      build:
+        description: "What to build. auto: only what changed"
+        type: choice
+        options: [auto, release, continuous]
+        default: auto
 
 permissions:
   contents: read
@@ -32,7 +34,7 @@ jobs:
       - id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FORCE: ${{ inputs.force }}
+          BUILD: ${{ inputs.build || 'auto' }}
         run: .github/release.sh check
 
   build:
@@ -72,9 +74,10 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -qy zsync
           cd dist
+          if [ "$TAG" = continuous ]; then updates=continuous; else updates=latest; fi
           ls {ShapeShiftShaver,BasiliskII-SSS}-{x86_64,aarch64}.AppImage
           for file in *.AppImage; do
-            readelf -p .upd_info "$file" | grep -F "|latest|$file.zsync"
+            readelf -p .upd_info "$file" | grep -F "|$updates|$file.zsync"
             # for updates in place, which only download the changed parts
             zsyncmake -u "$file" -o "$file.zsync" "$file"
           done
@@ -90,17 +93,18 @@ jobs:
 
       - name: Publish
         run: |
+          if [ "$TAG" = continuous ]; then kind=--prerelease; else kind=--latest; fi
           if gh release view "$TAG" --json tagName > /dev/null 2>&1; then
             gh release download "$TAG" --pattern sources.txt --output old-sources.txt || touch old-sources.txt
             .github/release.sh notes dist/sources.txt old-sources.txt > notes.md
             gh release upload "$TAG" --clobber dist/*.AppImage dist/*.zsync dist/SHA256SUMS
             gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true
-            gh release edit "$TAG" --latest --title "$TITLE" --notes-file notes.md
+            gh release edit "$TAG" "$kind" --title "$TITLE" --notes-file notes.md
             # Last, because the check compares with it: if something above fails, the next run tries again
             gh release upload "$TAG" --clobber dist/sources.txt
           else
             # a new release is compared to the one before
             gh release download --pattern sources.txt --output old-sources.txt || touch old-sources.txt
             .github/release.sh notes dist/sources.txt old-sources.txt > notes.md
-            gh release create "$TAG" --target "$GITHUB_SHA" --latest --title "$TITLE" --notes-file notes.md dist/*
+            gh release create "$TAG" --target "$GITHUB_SHA" "$kind" --title "$TITLE" --notes-file notes.md dist/*
           fi

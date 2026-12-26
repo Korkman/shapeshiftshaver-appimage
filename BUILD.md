@@ -32,7 +32,11 @@ The build stops if a test fails. `SKIP_TESTS=y ./compile` leaves them out.
 They do not open a window or start Mac OS, so try a new build before relying on it.
 
 ## Releases
-The workflow [release.yml](.github/workflows/release.yml) checks daily whether there is a new release of ShapeShiftShaver, or whether the newest one was edited. If so, it builds the AppImages for both platforms and publishes them as a release with the same tag, for example `r81`. Changes in this repository do not start a build. To rebuild the newest release with them, or with updated packages of Ubuntu, start the workflow by hand with "force".
+The workflow [release.yml](.github/workflows/release.yml) runs daily and builds the AppImages for both platforms if one of these is the case:
+1. There is a new release of ShapeShiftShaver, or the newest one was edited. The AppImages become a release with the same tag, for example `r81`, and AppImage tools update them to the next release.
+2. Otherwise, if the author's branch `main` or the build files of this repository have changed. The AppImages are built from `main` and replace those of the prerelease `continuous`.
+
+If both are the case, the development version follows in the next run. Changes in this repository do not rebuild a release. To do that, or to include updated packages of Ubuntu only, start the workflow by hand and choose "release" or "continuous".
 
 `sources.txt` in the release lists the exact versions of everything used in the build.
 

@@ -17,7 +17,11 @@ ROM files and Mac OS are not included.
 A 64-bit PC (x86_64) or 64-bit ARM computer (aarch64) running Linux with glibc 2.35 or newer. That includes Ubuntu 22.04, Debian 12 and Fedora 36, and everything newer. The only other requirement is the library `libharfbuzz`, which comes with practically every desktop. The ARM version has not been tested on a real ARM computer yet. Reports are welcome.
 
 ## Usage
-Download the file for your computer from the [latest release](https://github.com/Korkman/shapeshiftshaver-appimage/releases/latest), which has the same version number as the author's, for example `ShapeShiftShaver-x86_64.AppImage`, then:
+Download the file for your computer, for example `ShapeShiftShaver-x86_64.AppImage`, from one of these:
+- [Latest release](https://github.com/Korkman/shapeshiftshaver-appimage/releases/latest): the same version as the author's newest release.
+- [Continuous release](https://github.com/Korkman/shapeshiftshaver-appimage/releases/tag/continuous): the newest development version, updated daily if something changed.
+
+Then:
 ```
 chmod +x ShapeShiftShaver-x86_64.AppImage
 ./ShapeShiftShaver-x86_64.AppImage
