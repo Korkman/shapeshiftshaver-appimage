@@ -1,0 +1,105 @@
+#! /bin/bash
+# Builds the AppImages of ShapeShiftShaver and its Basilisk II in ./output, with podman.
+# usage: ./compile [ PLATFORM ]
+#
+# Platforms: x86_64 (default), aarch64
+#   ./compile x86_64
+# a branch, tag or full commit id of the source instead of the newest release, or another repository with SOURCE_REPO
+#   SOURCE_REF=main ./compile
+# your own copy of the source, in docker/build/source
+#   SOURCE=local ./compile
+# build without the tests
+#   SKIP_TESTS=y ./compile
+# repeat the build of a release: use the versions listed in its sources.txt (see BUILD.md)
+#   INPUTS=sources.txt ./compile
+{
+	set -eu
+	set -o pipefail
+	
+	PLATFORM="${1:-x86_64}"
+	SKIP_TESTS="${SKIP_TESTS:-n}"
+	SOURCE="${SOURCE:-git}"
+	# versions to use instead of the latest ones, from docker/resolve-inputs.sh or the sources.txt of a release
+	INPUTS="${INPUTS:-}"
+	if [ "$INPUTS" != "" ]
+	then
+		[ -r "$INPUTS" ] || { echo "Cannot read '$INPUTS'"; exit 1; }
+		INPUTS=$(realpath "$INPUTS")
+	fi
+	input() {
+		[ "$INPUTS" = "" ] || sed -n "s/^$1=//p" "$INPUTS"
+	}
+	
+	cd "$(dirname "$(readlink -f "$0")")"
+	
+	case "$PLATFORM" in
+		"x86_64")
+			PODMAN_PLATFORM="linux/amd64"
+		;;
+		"aarch64")
+			PODMAN_PLATFORM="linux/arm64"
+		;;
+		*)
+			echo "Invalid platform: '$PLATFORM' (use x86_64 or aarch64)"
+			exit 1
+		;;
+	esac
+	BASE_IMAGE="$(input BASE_IMAGE)"
+	BASE_IMAGE="${BASE_IMAGE:-docker.io/library/ubuntu:jammy}"
+	
+	BUILDER_COMMIT="$(input BUILDER_COMMIT)"
+	if [ "$BUILDER_COMMIT" != "" ] && { [ "$BUILDER_COMMIT" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD -- compile docker; }
+	then
+		echo "WARNING: the result will differ, because this is not the unchanged commit $BUILDER_COMMIT of this repository"
+	fi
+	BUILDER_REPO="$(input BUILDER_REPO)"
+	BUILDER_REPO="${BUILDER_REPO:-https://github.com/Korkman/shapeshiftshaver-appimage}"
+	echo "$BUILDER_REPO $(git log -1 --format="%h (%cs)")" > docker/build/version-builder
+	
+	SOURCE_REPO_INPUT="$(input SOURCE_REPO)"
+	SOURCE_REPO="${SOURCE_REPO_INPUT:-${SOURCE_REPO:-https://github.com/alollini/ShapeShiftShaver}}"
+	SOURCE_REF="${SOURCE_REF:-}"
+	SOURCE_COMMIT="$(input SOURCE_COMMIT)"
+	if [ "$SOURCE" = "git" ]
+	then
+		if [ "$SOURCE_COMMIT" = "" ] && [[ "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]
+		then
+			SOURCE_COMMIT="$SOURCE_REF"
+		elif [ "$SOURCE_COMMIT" = "" ]
+		then
+			# the author tags releases as r81, r82, ... For annotated tags, the line with ^{} has the commit
+			refs=$(git ls-remote "$SOURCE_REPO")
+			SOURCE_REF="${SOURCE_REF:-$(sed -n 's#.*\trefs/tags/\(r[0-9]*\)$#\1#p' <<< "$refs" | sort -V | tail -n1)}"
+			SOURCE_COMMIT=$(awk -v ref="$SOURCE_REF" '$2 == "refs/heads/" ref || $2 == "refs/tags/" ref { c = $1 } $2 == "refs/tags/" ref "^{}" { c = $1; exit } END { print c }' <<< "$refs")
+		fi
+		[ "$SOURCE_COMMIT" != "" ] || { echo "Cannot find '$SOURCE_REF' in $SOURCE_REPO"; exit 1; }
+		echo "source: $SOURCE_REPO $SOURCE_REF ($SOURCE_COMMIT)"
+	fi
+	
+	mkdir -p output
+	rm -rf ./output/*
+	
+	podman build \
+		--format docker `# required for the SHELL instruction` \
+		--platform "$PODMAN_PLATFORM" \
+		--build-arg "BASE_IMAGE=$BASE_IMAGE" \
+		--build-arg "PLATFORM=$PLATFORM" \
+		--build-arg "SNAPSHOT=$(input SNAPSHOT)" \
+		--build-arg "LINUXDEPLOY_URL=$(input "LINUXDEPLOY_${PLATFORM}_URL")" \
+		--build-arg "LINUXDEPLOY_SHA256=$(input "LINUXDEPLOY_${PLATFORM}_SHA256")" \
+		--build-arg "RUNTIME_URL=$(input "RUNTIME_${PLATFORM}_URL")" \
+		--build-arg "RUNTIME_SHA256=$(input "RUNTIME_${PLATFORM}_SHA256")" \
+		--build-arg "RELEASE_UPDATE_INFO=$(input UPDATE_INFO)" \
+		--build-arg "SOURCE=$SOURCE" \
+		--build-arg "SOURCE_REPO=$SOURCE_REPO" \
+		--build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
+		--build-arg "SKIP_TESTS=$SKIP_TESTS" \
+		--tag "shapeshiftshaver-build:$PLATFORM" \
+		--output=type=local,dest=./output \
+		docker \
+		2>&1 | tee compile.log
+	
+	echo "BUILD COMPLETE"
+	ls -l output
+	exit
+}

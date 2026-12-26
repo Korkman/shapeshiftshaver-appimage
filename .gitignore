@@ -1,0 +1,5 @@
+output/*
+compile.log
+squashfs-root/*
+docker/build/version-builder
+docker/build/source
